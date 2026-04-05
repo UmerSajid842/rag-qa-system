@@ -84,21 +84,11 @@ Mode Selection (.env)
 Local Mode (FREE)
 envUSE_OPENAI=0
 
-✅ No API key needed
-✅ Works offline
-✅ 2-3 second responses
-✅ 95% quality
-⚠️ First query slower (model loading)
 
 OpenAI Mode (PREMIUM)
 envUSE_OPENAI=1
 OPENAI_API_KEY=sk-proj-your-key-here
 
-✅ Best quality (100%)
-✅ Consistent performance
-✅ Better context understanding
-⚠️ Requires API key
-⚠️ ~$0.0005 per query
 
 Advanced Configuration
 Edit rag_pipeline.py:

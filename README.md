@@ -29,7 +29,7 @@ Python 3.8+
 
 5-Minute Setup
 bash# 1. Clone
-git clone https://github.com/yourusername/rag-qa-system.git
+git clone https://github.com/UmerSajid842/rag-qa-system
 cd rag-qa-system
 
 # 2. Virtual Environment

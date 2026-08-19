@@ -1,0 +1,22 @@
+services:
+  rag-api:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      APP_ENV: production
+      RAG_STORE_DIR: /app/storage
+      RAG_UPLOAD_DIR: /app/uploads
+      MAX_UPLOAD_BYTES: 10485760
+      DEFAULT_TOP_K: 4
+      MAX_TOP_K: 10
+      MIN_RELEVANCE_SCORE: 0.03
+      CORS_ORIGINS: http://localhost:7860
+    volumes:
+      - rag-storage:/app/storage
+      - rag-uploads:/app/uploads
+    restart: unless-stopped
+
+volumes:
+  rag-storage:
+  rag-uploads:

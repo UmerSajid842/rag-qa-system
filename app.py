@@ -1,117 +1,125 @@
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
 import gradio as gr
+
+from config import settings
 from rag_pipeline import RAGQASystem
 
-# Initialize RAG system
-rag = RAGQASystem()
 
-# 🔹 Upload Function
+rag = RAGQASystem(str(settings.store_dir), min_relevance_score=settings.min_relevance_score)
+
+
+def _file_path(file_item) -> str:
+    return str(file_item.name if hasattr(file_item, "name") else file_item)
+
+
+def documents_status():
+    documents = rag.list_documents()
+    if not documents:
+        return "No documents indexed."
+    lines = [f"**{len(documents)} document(s), {rag.document_count()} chunk(s)**"]
+    for item in documents:
+        pages = ", ".join(str(page) for page in item.get("pages", [])) or "unknown"
+        lines.append(f"- `{item['source']}` — {item['chunks']} chunks, pages: {pages}")
+    return "\n".join(lines)
+
+
+def document_choices():
+    return [item["source"] for item in rag.list_documents()]
+
+
 def upload_and_process(files):
+    if not files:
+        return "No PDF selected.", documents_status(), gr.update(choices=document_choices())
+    file_list = files if isinstance(files, list) else [files]
+    if len(file_list) > settings.max_files_per_request:
+        return f"Too many files. Maximum allowed: {settings.max_files_per_request}.", documents_status(), gr.update(choices=document_choices())
+
+    messages = []
+    for item in file_list:
+        path = Path(_file_path(item))
+        if path.suffix.lower() != ".pdf":
+            messages.append(f"Skipped {path.name}: only PDF files are supported.")
+            continue
+        try:
+            chunks = rag.add_document(str(path), source_name=path.name)
+            messages.append(f"Indexed {path.name}: {chunks} chunks")
+        except Exception as exc:
+            messages.append(f"Failed {path.name}: {exc}")
+    messages.append(f"Knowledge base: {rag.document_count()} chunks")
+    return "\n".join(messages), documents_status(), gr.update(choices=document_choices())
+
+
+def delete_document(source_name):
+    if not source_name:
+        return "Select a document first.", documents_status(), gr.update(choices=document_choices(), value=None)
     try:
-        if not files:
-            return "❌ No file uploaded"
+        deleted = rag.delete_document(source_name)
+        if not deleted:
+            return "Document not found.", documents_status(), gr.update(choices=document_choices())
+        return f"Deleted {source_name}: {deleted} chunks.", documents_status(), gr.update(choices=document_choices(), value=None)
+    except Exception as exc:
+        return f"Delete failed: {exc}", documents_status(), gr.update(choices=document_choices())
 
-        # Ensure list
-        file_list = files if isinstance(files, list) else [files]
-        total_chunks = 0
 
-        for file in file_list:
-            # Handle Gradio file input
-            file_path = file.name if hasattr(file, "name") else file
-
-            print(f"Processing: {file_path}")
-            chunks = rag.vector_store.add_pdf(file_path)
-            total_chunks += chunks
-
-        msg = f"✅ Uploaded {len(file_list)} file(s)"
-        msg += f" | {total_chunks} chunks indexed"
-        return msg
-
-    except (ValueError, FileNotFoundError, IOError) as e:
-        print("ERROR:", str(e))
-        return f"❌ Error: {str(e)}"
+def refresh_documents():
+    choices = document_choices()
+    return gr.update(choices=choices, value=choices[0] if choices else None), documents_status()
 
 
 def answer_question(question):
     try:
-        if not question.strip():
-            return "❌ Please enter a question", ""
+        result = rag.query(question, k=settings.default_top_k)
+    except Exception as exc:
+        return f"### Error\n\n{exc}"
 
-        result = rag.query(question)
-
-        # Ensure answer is a string
-        answer = str(result.get("answer", "")).strip()
-
-        # Format answer with summary from top sources
-        answer_text = f"### ✅ Answer:\n{answer}\n\n"
-        answer_text += "### 📄 Sources Summary:\n"
-
-        # Take the top two or three sources for a brief summary
-        for i, doc in enumerate(result["sources"][:3], 1):
-            if isinstance(doc, dict):
-                text = doc.get("text", "")
-            else:
-                text = doc.page_content
-
-            answer_text += f"{i}. {text[:300]}...\n\n"  # Give a slightly longer preview
-
-        return answer_text, answer
-
-    except (ValueError, KeyError, AttributeError) as e:
-        print("ERROR:", str(e))
-        return f"❌ Error: {str(e)}", ""
+    source_lines = []
+    for index, source in enumerate(result.get("sources", []), start=1):
+        location = source.get("source", "unknown")
+        if source.get("page") is not None:
+            location += f", page {source['page']}"
+        source_lines.append(
+            f"{index}. **{location}** — relevance `{source.get('score', 0):.4f}`\n"
+            f"   > {source.get('text', '').replace(chr(10), ' ')[:500]}"
+        )
+    sources = "\n".join(source_lines) if source_lines else "No matching source passages found."
+    grounding = "grounded" if result.get("grounded") else "not grounded in a matching passage"
+    return (
+        f"### Answer ({grounding})\n\n{result['answer']}\n\n"
+        f"_Latency: {result.get('latency_ms', 0)} ms · Indexed chunks: {result.get('document_count', 0)}_\n\n"
+        f"### Sources\n\n{sources}"
+    )
 
 
-# 🔹 UI
-with gr.Blocks(title="RAG Q&A System") as demo:
-    gr.Markdown("# 📚 RAG-Based Question Answering System")
-    gr.Markdown("Upload PDFs and ask questions about them!")
+with gr.Blocks(title="RAG Document Q&A") as demo:
+    gr.Markdown("# Document Question Answering")
+    gr.Markdown("Upload PDFs, index them, and ask questions grounded in their content.")
 
     with gr.Row():
-
-        # LEFT SIDE → Upload
         with gr.Column():
-            gr.Markdown("### 📤 Upload PDFs")
+            file_input = gr.File(label="PDF documents", file_count="multiple", file_types=[".pdf"], type="filepath")
+            upload_button = gr.Button("Upload and index", variant="primary")
+            upload_status = gr.Textbox(label="Indexing status", lines=5)
+            document_list = gr.Markdown(documents_status())
+            document_select = gr.Dropdown(label="Document to delete", choices=document_choices(), allow_custom_value=False)
+            delete_button = gr.Button("Delete selected document", variant="stop")
+            delete_status = gr.Textbox(label="Delete status")
+            refresh_button = gr.Button("Refresh documents")
 
-            file_input = gr.File(
-                label="Upload PDF",
-                file_count="multiple",
-                file_types=[".pdf"]
-            )
+            upload_button.click(upload_and_process, inputs=file_input, outputs=[upload_status, document_list, document_select])
+            delete_button.click(delete_document, inputs=document_select, outputs=[delete_status, document_list, document_select])
+            refresh_button.click(refresh_documents, outputs=[document_select, document_list])
 
-            upload_btn = gr.Button("Upload & Index")
-            upload_status = gr.Textbox(label="Status")
-
-            upload_btn.click(
-                fn=upload_and_process,
-                inputs=[file_input],
-                outputs=[upload_status]
-            )
-
-        # RIGHT SIDE → Q&A
         with gr.Column():
-            gr.Markdown("### ❓ Ask Question")
-
-            question_input = gr.Textbox(
-                label="Your Question",
-                placeholder="What is machine learning?",
-                lines=3
-            )
-
-            submit_btn = gr.Button("Get Answer")
-
+            question_input = gr.Textbox(label="Question", placeholder="Ask something about the uploaded documents...", lines=3)
+            ask_button = gr.Button("Ask question", variant="primary")
             answer_output = gr.Markdown()
-            answer_raw = gr.Textbox(visible=False)
-
-            submit_btn.click(
-                fn=answer_question,
-                inputs=[question_input],
-                outputs=[answer_output, answer_raw]
-            )
-
-    gr.Markdown("---")
-    gr.Markdown("💡 Upload PDFs → Ask Questions → Get Answers")
+            ask_button.click(answer_question, inputs=question_input, outputs=answer_output)
+            question_input.submit(answer_question, inputs=question_input, outputs=answer_output)
 
 
-# 🔹 Run App
 if __name__ == "__main__":
-    demo.launch(share=False)
+    demo.launch(server_name=settings.host, server_port=int(os.getenv("GRADIO_SERVER_PORT", "7860")), share=False)

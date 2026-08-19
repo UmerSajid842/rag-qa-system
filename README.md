@@ -1,171 +1,276 @@
-﻿# PDF Question Answering with Retrieval-Augmented Generation
+﻿# RAG Document Intelligence API
 
-An end-to-end **Retrieval-Augmented Generation (RAG)** application for asking questions about PDF documents. The project combines document processing, semantic retrieval, vector storage, language-model response generation, an interactive Gradio interface, and FastAPI endpoints.
+A production-oriented document question-answering service that ingests PDF files, persists a searchable knowledge base, retrieves relevant passages, and returns source-grounded answers through a Gradio interface and FastAPI API.
 
-## What I built
+> The default local mode is designed to be reliable, inspectable, and inexpensive for a portfolio deployment. It uses persistent TF-IDF retrieval and deterministic extractive answering. Optional OpenAI/Chroma support is available for teams that need hosted embeddings and generative responses.
 
-I built a modular RAG system that extracts text from uploaded PDFs, splits the text into searchable chunks, creates or loads embeddings, stores those vectors in ChromaDB, retrieves relevant context for a user question, and returns an answer together with source information. The application supports both a Gradio interface for interactive use and FastAPI endpoints for programmatic access.
+## Professional project summary
 
-The project also separates the core RAG pipeline, vector-store operations, metrics, API layer, and configuration. It includes a local model path for low-cost experimentation and an optional hosted-model path for higher-quality responses. The implementation is intended as an applied GenAI prototype and learning project; the current repository does not claim production deployment or independently validated enterprise performance.
-
-## Technical contributions
-
-| Area | Contribution |
-|---|---|
-| Document processing | PDF upload, text extraction, chunking, and indexing workflow. |
-| Retrieval | Semantic search over ChromaDB with configurable top-k context retrieval. |
-| Generation | Local Hugging Face option and optional hosted LLM configuration. |
-| Interfaces | Gradio web interface plus FastAPI REST endpoints. |
-| Engineering structure | Separate application, RAG pipeline, vector store, metrics, configuration, and documentation modules. |
-| Reliability | Input validation, error handling, troubleshooting guidance, and source display. |
-| Iteration | Improved context retrieval, noise filtering, table-of-contents handling, metadata filtering, and answer validation in the v2 pipeline. |
-
-## Features
-
-- Upload and index PDF documents.
-- Split extracted text into overlapping chunks.
-- Store embeddings in a persistent ChromaDB vector store.
-- Retrieve relevant passages for a user question.
-- Generate an answer from retrieved context.
-- Display source information with the response.
-- Use a local Hugging Face path or an optional hosted-model path.
-- Access the system through a Gradio web interface or FastAPI REST API.
+I built this system as an end-to-end RAG product rather than a notebook-only experiment. The workflow includes secure upload handling, PDF extraction, overlapping chunking, persistent indexing, relevance thresholds, source metadata, document replacement and deletion, JSON API validation, health/readiness endpoints, CORS controls, operational limits, structured latency fields, automated tests, Docker deployment, and persistent volumes.
 
 ## Architecture
 
 ```text
-PDF upload
-   ↓
-Text extraction with PyPDF2 / document loader
-   ↓
-Chunking with a recursive text splitter
-   ↓
-Embeddings
-   ├── Local lightweight embedding path
-   └── Optional hosted embedding path
-   ↓
-ChromaDB vector storage
-   ↓
-User question
-   ↓
-Similarity search with configurable top-k
-   ↓
-Context assembly
-   ↓
-Local or hosted question-answering model
-   ↓
-Answer plus source information
+Client / Gradio UI
+        │
+        ▼
+FastAPI upload/query service ── health/readiness/document management
+        │
+        ▼
+PDF validation → page extraction → overlapping chunks
+        │
+        ▼
+Persistent local TF-IDF store or optional Chroma/OpenAI store
+        │
+        ▼
+Top-k retrieval → relevance guardrail → grounded answer
+        │
+        ▼
+Answer + source file + page + chunk + relevance + latency
 ```
 
-## Quick start
+## Key capabilities
 
-### Prerequisites
+| Capability | Implementation |
+|---|---|
+| PDF ingestion | File-type validation, bounded streaming upload, safe filenames, page-aware extraction, and OCR guidance for scanned PDFs. |
+| Retrieval | Persistent TF-IDF n-gram index with cosine similarity and configurable top-k retrieval. |
+| Grounding | Minimum relevance threshold and an explicit not-enough-information response. |
+| Sources | Every answer includes source name, page, chunk, relevance score, and extracted preview. |
+| Persistence | Atomic JSON index writes with reload support across process restarts. |
+| Document management | List indexed documents, replace a document by source name, and delete a document. |
+| API quality | Pydantic request validation, consistent JSON responses, request IDs for upload errors, and HTTP health/readiness endpoints. |
+| Security controls | Upload size limit, PDF-only validation, path-safe names, CORS allowlist, secret template, and non-root Docker user. |
+| Operations | Dockerfile, Compose configuration, health check, structured latency fields, tests, and environment configuration. |
 
-- Python 3.8 or newer.
-- Approximately 4 GB RAM recommended for local experimentation.
-- Additional disk space for downloaded models and the vector database.
+## API
 
-### Installation
+Start the API locally:
 
 ```bash
-git clone https://github.com/UmerSajid842/rag-qa-system
-cd rag-qa-system
-python -m venv venv
-source venv/bin/activate  # Windows: venv\\Scripts\\activate
-pip install -r requirements.txt
+uvicorn api:app --host 127.0.0.1 --port 8000
 ```
 
-For local Hugging Face mode, install the model dependencies if they are not already included in the environment:
+### Health and readiness
 
 ```bash
-pip install transformers torch
+curl http://127.0.0.1:8000/health
+curl http://127.0.0.1:8000/ready
 ```
 
-### Configuration
+### Upload a PDF
 
 ```bash
-cp .env.example .env
+curl -X POST http://127.0.0.1:8000/upload \\
+  -F "file=@document.pdf"
 ```
 
-Use the local configuration path first. If you enable a hosted provider, place a real key only in the local `.env` file and never commit it:
+The response includes the original filename, indexed chunk count, total indexed chunks, request ID, upload size, and processing latency.
 
-```env
-USE_OPENAI=0
+### List documents
+
+```bash
+curl http://127.0.0.1:8000/documents
 ```
 
-The value shown in `.env.example` is a placeholder only.
+### Ask a grounded question
 
-### Run the interface
+```bash
+curl -X POST http://127.0.0.1:8000/query \\
+  -H "Content-Type: application/json" \\
+  -d '{"question":"What is this document about?","top_k":4}'
+```
+
+A query response includes `answer`, `sources`, `grounded`, `document_count`, and `latency_ms`. If no retrieved passage clears the configured relevance threshold, the service returns an explicit no-information answer instead of guessing.
+
+### Delete a document
+
+```bash
+curl -X DELETE http://127.0.0.1:8000/documents/document.pdf
+```
+
+## Gradio interface
+
+Run the interactive interface:
 
 ```bash
 python app.py
 ```
 
-Then open the local Gradio address shown in the terminal. Upload a PDF, index it, enter a question, and inspect both the answer and its retrieved sources.
+The interface supports multiple PDF uploads, indexing status, indexed-document listing, document deletion, question answering, source previews, relevance labels, and latency display.
 
-### Use the REST API
-
-Upload a PDF:
+## Installation
 
 ```bash
-curl -X POST "http://localhost:8000/upload" \\
-  -F "file=@document.pdf"
+python -m venv .venv
+source .venv/bin/activate  # Windows: .venv\\Scripts\\activate
+pip install -r requirements.txt
+cp .env.example .env
 ```
 
-Query the indexed content:
+The local mode requires no API key. The optional hosted mode is installed separately:
 
 ```bash
-curl -X POST "http://localhost:8000/query" \\
-  -H "Content-Type: application/json" \\
-  -d '{"question": "What is machine learning?"}'
+pip install -r requirements-openai.txt
+export USE_OPENAI=1
+export OPENAI_API_KEY=your_key_in_the_environment_only
 ```
 
-### Use the Python API
+Never commit a real API key, uploaded PDF, local storage index, or user data.
 
-```python
-from rag_pipeline import RAGQASystem
+## Configuration
 
-rag = RAGQASystem()
-chunks = rag.add_document("mybook.pdf")
-print(f"Indexed {chunks} chunks")
+Important environment variables include:
 
-result = rag.query("What is deep learning?")
-print(result["answer"])
-print(f"Sources: {len(result['sources'])}")
+| Variable | Default | Purpose |
+|---|---:|---|
+| `RAG_STORE_DIR` | `./storage` | Persistent retrieval index location. |
+| `RAG_UPLOAD_DIR` | `./uploads` | Temporary upload directory. |
+| `MAX_UPLOAD_BYTES` | `10485760` | Maximum PDF size in bytes. |
+| `MAX_FILES_PER_REQUEST` | `5` | Maximum files accepted by the UI request. |
+| `DEFAULT_TOP_K` | `4` | Number of passages retrieved by default. |
+| `MAX_TOP_K` | `10` | Upper bound for client-controlled retrieval. |
+| `MIN_RELEVANCE_SCORE` | `0.03` | Minimum similarity score for a grounded response. |
+| `CORS_ORIGINS` | Local Gradio origins | Explicit browser-origin allowlist. |
+| `USE_OPENAI` | `0` | Select local or optional hosted mode. |
+
+## Testing and quality checks
+
+Install development dependencies and run tests:
+
+```bash
+pip install -r requirements-dev.txt
+pytest
 ```
+
+The test suite covers persistence and reload behavior, source deletion, API health, JSON validation, and relevance guardrails. The repository also contains the real-PDF integration test scripts used during validation.
+
+## Docker deployment
+
+Build and run the API:
+
+```bash
+docker build -t rag-document-intelligence .
+docker run --rm -p 8000:8000 \\
+  -v rag-storage:/app/storage \\
+  -v rag-uploads:/app/uploads \\
+  rag-document-intelligence
+```
+
+Or use Compose:
+
+```bash
+docker compose up --build
+```
+
+The image runs as a non-root user, exposes a health check, and uses named volumes for the index and uploads. Before internet-facing deployment, place the service behind TLS and an authenticated gateway, configure rate limits, and restrict CORS to the real frontend origin.
 
 ## Project structure
 
 ```text
-rag-qa-system/
-├── app.py                  # Gradio web interface
-├── api.py                  # FastAPI REST endpoints
-├── rag_pipeline.py         # Core RAG orchestration
-├── vector_store.py         # ChromaDB and retrieval operations
-├── metrics.py              # Evaluation and measurement utilities
-├── requirements.txt        # Python dependencies
-├── .env.example            # Safe configuration template
-├── docs/                   # Setup, usage, and architecture notes
-├── screenshots/            # Interface and example-output images
-└── README.md
+├── app.py                    # Gradio interface
+├── api.py                    # FastAPI service
+├── config.py                # Environment-backed settings
+├── rag_pipeline.py          # Retrieval and answer orchestration
+├── vector_store.py          # Ingestion, persistence, retrieval, sources
+├── requirements.txt         # Core runtime dependencies
+├── requirements-openai.txt  # Optional hosted mode dependencies
+├── requirements-dev.txt     # Test and development dependencies
+├── test_production.py       # Automated production-oriented tests
+├── Dockerfile               # Non-root container image
+├── docker-compose.yml       # Persistent local deployment
+├── .env.example             # Safe configuration template
+└── pytest.ini               # Test configuration
 ```
 
-## Evaluation and limitations
+## Production-readiness boundaries
 
-The original project notes include example latency, accuracy, cost, and chunk-count measurements. Those values are environment- and model-specific and should not be treated as general benchmarks without a reproducible evaluation set. A stronger evaluation should report retrieval hit rate or recall, answer faithfulness, answer correctness, latency, and cost separately using a documented set of questions and expected source passages.
+This project is now production-oriented, but a real production deployment still requires an authenticated user model, tenant isolation, antivirus or content scanning for uploads, OCR for scanned documents, durable object storage, a managed vector database at scale, rate limiting, audit logs, metrics export, tracing, backups, key management, a benchmark of expected questions, and human review for high-risk domains.
 
-This project should be described as an **applied RAG prototype**, not as a production-ready system, unless it has completed deployment, security, load, cost, monitoring, and failure-mode testing. Important limitations include memory overhead for large PDFs, model-loading time in local mode, dependence on provider connectivity in hosted mode, and the possibility of incorrect answers when retrieval returns incomplete or irrelevant context.
+The default local answerer is intentionally deterministic and extractive. It is suitable for transparent demonstrations and source inspection. Hosted LLM mode should be evaluated for faithfulness, prompt injection resistance, cost, latency, privacy, and failure recovery before use with sensitive documents.
 
-## Responsible use
+## Personal assistant layer
 
-The system can support research-paper exploration, documentation search, technical manuals, reports, and other document-review tasks. It should not be used as an authority for legal, medical, financial, or safety-critical decisions without qualified human verification.
+The RAG service now includes a personal-work assistant layer. It records conversations, preserves source references, creates recruiter or portfolio drafts, plans actions, and records approvals and audit events. The assistant does not execute a file change or external action merely because a prompt asks for it.
 
-## Future improvements
+Ask a source-grounded assistant question:
 
-- Add a reproducible question-and-answer benchmark.
-- Measure retrieval recall and answer faithfulness separately.
-- Add document-level and chunk-level citation rendering.
-- Add multi-document collections and session history.
-- Add automated tests for ingestion, retrieval, API validation, and failure cases.
-- Add authentication, rate limiting, logging, and secure deployment configuration before public hosting.
-- Compare embedding and reranking strategies under the same evaluation protocol.
+```bash
+curl -X POST http://127.0.0.1:8000/assistant/query \\
+  -H "Content-Type: application/json" \\
+  -d '{"prompt":"What are my strongest machine-learning projects?"}'
+```
+
+Create a draft for review:
+
+```bash
+curl -X POST http://127.0.0.1:8000/assistant/draft \\
+  -H "Content-Type: application/json" \\
+  -d '{"instruction":"Draft a concise recruiter response for a junior ML Engineer role."}'
+```
+
+Plan an action without executing it:
+
+```bash
+curl -X POST http://127.0.0.1:8000/assistant/actions/plan \\
+  -H "Content-Type: application/json" \\
+  -d '{"action_type":"edit_file","payload":{"path":"README.md"},"reason":"Add the assistant architecture section."}'
+```
+
+The response contains an approval ID and explicitly states that no action has been executed. The approval and cancellation endpoints record the decision. An execution adapter must still be deliberately implemented for each action type; unknown actions are never executed.
+
+## Approved project-folder knowledge
+
+The assistant can index local project folders only after a folder-approval request is accepted. This prevents a prompt or uploaded document from silently expanding its access scope.
+
+```bash
+curl -X POST http://127.0.0.1:8000/workspace/roots/request \\
+  -H "Content-Type: application/json" \\
+  -d '{"root":"D:/rag-qa-system","label":"RAG project"}'
+```
+
+After reviewing the returned approval request, approve it explicitly:
+
+```bash
+curl -X POST http://127.0.0.1:8000/workspace/roots/<approval_id>/approve
+```
+
+Then index the approved folder:
+
+```bash
+curl -X POST http://127.0.0.1:8000/workspace/index \\
+  -H "Content-Type: application/json" \\
+  -d '{"root":"D:/rag-qa-system"}'
+```
+
+The indexer ignores virtual environments, Git internals, dependency directories, generated storage, uploads, and build folders. It reads only a configured set of text-oriented extensions and stores relative source paths for citations.
+
+## Laptop assistant interface
+
+Run the assistant-facing Gradio application separately from the document upload interface:
+
+```bash
+python assistant_app.py
+```
+
+Open `http://127.0.0.1:7861`. The interface provides an Ask tab for source-grounded questions, a Draft tab for recruiter and portfolio drafts, an Action Approval tab that creates approval requests without executing them, and a Folder Access tab that requests explicit project-folder approval.
+
+The laptop UI is intentionally a local web interface in this stage. It can later be wrapped in a Windows desktop shell or paired with a phone client while continuing to use the same FastAPI assistant core.
+
+## Optional voice interface
+
+Voice is an optional layer around the same assistant core. Install free/local voice dependencies:
+
+```bash
+pip install -r requirements-voice.txt
+```
+
+The API exposes:
+
+| Endpoint | Purpose |
+|---|---|
+| `POST /voice/transcribe` | Convert an uploaded audio file into text with local `faster-whisper`. |
+| `POST /voice/query` | Transcribe audio and send the transcript to the source-grounded assistant. |
+| `POST /voice/speak` | Generate a local WAV response with `pyttsx3`. |
+
+Voice components are optional because speech models can be large and hardware-dependent. The text assistant and approval system work without them.

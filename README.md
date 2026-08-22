@@ -1,6 +1,33 @@
 ﻿# RAG Document Intelligence API
 
+[![CI](https://github.com/UmerSajid842/rag-qa-system/actions/workflows/ci.yml/badge.svg)](https://github.com/UmerSajid842/rag-qa-system/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-174A72.svg)](LICENSE)
+
 A production-oriented document question-answering service that ingests PDF files, persists a searchable knowledge base, retrieves relevant passages, and returns source-grounded answers through a Gradio interface and FastAPI API.
+
+> **Start here:** This is an end-to-end RAG engineering project, not a notebook-only prototype. It is designed to make retrieval behavior inspectable through sources, relevance checks, API validation, automated tests, and containerized local deployment.
+
+| Recruiter evidence | Where to review it |
+|---|---|
+| Live interaction | [Open the portfolio RAG demonstration](https://umershowcase-9jm3bans.manus.space/demos/rag) |
+| Architecture | [See the system flow](#architecture) and source layout below |
+| Run locally | `pip install -r requirements.txt` then `python app.py` |
+| Test it | `pip install -r requirements-dev.txt` then `pytest -q` |
+| Container workflow | `docker compose up --build` |
+| Key trade-off | The default mode uses deterministic local TF-IDF retrieval; optional Chroma/OpenAI support is documented separately. |
+
+## What I built and why
+
+The goal was to turn PDF question answering into a reviewable product workflow rather than an opaque response generator. The system validates uploads, indexes page-aware chunks, retrieves passages, applies a relevance guardrail, and returns an answer with its source file, page, chunk, relevance, and latency metadata. It also separates a low-cost deterministic local path from optional hosted embedding and generative modes.
+
+## Engineering decisions and boundaries
+
+| Decision | Rationale | Boundary |
+|---|---|---|
+| Persistent TF-IDF retrieval by default | Enables transparent, low-cost local demonstrations without an API key. | It is not a substitute for a managed vector database at scale. |
+| Relevance threshold before answering | Prefers an explicit no-information response over unsupported answers. | Thresholds still need domain-specific evaluation for real deployments. |
+| Page- and chunk-level citations | Lets a reviewer inspect the evidence used for a response. | Uploaded documents still require appropriate authorization and retention controls. |
+| Docker plus health/readiness endpoints | Gives the project a repeatable local deployment path. | Public deployment needs identity, rate limiting, scanning, observability, and backups. |
 
 > The default local mode is designed to be reliable, inspectable, and inexpensive for a portfolio deployment. It uses persistent TF-IDF retrieval and deterministic extractive answering. Optional OpenAI/Chroma support is available for teams that need hosted embeddings and generative responses.
 

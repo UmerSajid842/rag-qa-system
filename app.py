@@ -77,20 +77,21 @@ def answer_question(question):
         return f"### Error\n\n{exc}"
 
     source_lines = []
-    for index, source in enumerate(result.get("sources", []), start=1):
+    for index, source in enumerate(result.get("sources", [])[:2], start=1):
         location = source.get("source", "unknown")
         if source.get("page") is not None:
             location += f", page {source['page']}"
+        excerpt = " ".join(str(source.get("text", "")).split())[:180].rstrip(" ,;:")
         source_lines.append(
-            f"{index}. **{location}** — relevance `{source.get('score', 0):.4f}`\n"
-            f"   > {source.get('text', '').replace(chr(10), ' ')[:500]}"
+            f"{index}. **{location}** — relevance `{source.get('score', 0):.4f}`"
+            + (f"\n   > {excerpt}…" if excerpt else "")
         )
     sources = "\n".join(source_lines) if source_lines else "No matching source passages found."
     grounding = "grounded" if result.get("grounded") else "not grounded in a matching passage"
     return (
         f"### Answer ({grounding})\n\n{result['answer']}\n\n"
         f"_Latency: {result.get('latency_ms', 0)} ms · Indexed chunks: {result.get('document_count', 0)}_\n\n"
-        f"### Sources\n\n{sources}"
+        f"### Sources (top 2)\n\n{sources}"
     )
 
 

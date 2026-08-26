@@ -45,14 +45,16 @@ body { background: #ffffff; }
 
 
 def sources_markdown(result):
-    sources = result.get("sources", [])
+    sources = result.get("sources", [])[:2]
     if not sources:
         return "**Sources**\n\nNo matching source passages found."
-    lines = ["**Sources used**"]
+    lines = ["**Sources used (top 2)**"]
     for index, source in enumerate(sources, start=1):
+        excerpt = " ".join(str(source.get("text", "")).split())[:180].rstrip(" ,;:")
         lines.append(
             f"{index}. `{source.get('source', 'unknown')}` · page {source.get('page', '?')} · "
-            f"relevance `{source.get('score', 0):.4f}`\n   > {source.get('text', '')[:320].replace(chr(10), ' ')}"
+            f"relevance `{source.get('score', 0):.4f}`"
+            + (f"\n   > {excerpt}…" if excerpt else "")
         )
     return "\n".join(lines)
 

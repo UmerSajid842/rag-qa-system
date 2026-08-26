@@ -11,6 +11,59 @@ from vector_store import RAGVectorStore
 
 
 NO_INFORMATION = "I don't have enough information in the uploaded documents to answer that question."
+MAX_ANSWER_WORDS = 40
+MAX_SOURCE_CHARS = 280
+
+
+def _compact_source(text: str, max_chars: int = MAX_SOURCE_CHARS) -> str:
+    normalized = re.sub(r"\s+", " ", str(text or "")).strip()
+    if len(normalized) <= max_chars:
+        return normalized
+    boundary = normalized.rfind(" ", 0, max_chars)
+    return normalized[: boundary if boundary > 0 else max_chars].rstrip(" ,;:") + "…"
+
+
+def _normalized_for_match(text: str) -> str:
+    return re.sub(r"[^a-z0-9 ]+", " ", str(text or "").lower()).strip()
+
+
+def _remove_question_echo(answer: str, question: str) -> str:
+    parts = re.findall(r"[^.!?]+(?:[.!?]|$)", str(answer or ""))
+    question_key = _normalized_for_match(question)
+    kept = []
+    for part in parts:
+        sentence = part.strip()
+        sentence_key = _normalized_for_match(sentence)
+        if not sentence_key or sentence_key == question_key or question_key in sentence_key:
+            continue
+        kept.append(sentence)
+    return " ".join(kept).strip()
+
+
+def _compact_answer(answer: str, max_sentences: int = 2, max_words: int = MAX_ANSWER_WORDS) -> str:
+    normalized = re.sub(r"\s+", " ", str(answer or "")).strip()
+    if not normalized or normalized == NO_INFORMATION:
+        return normalized
+    normalized = re.sub(r"^(?:answer|response):\s*", "", normalized, flags=re.IGNORECASE)
+    sentence_parts = re.findall(r"[^.!?]+(?:[.!?]|$)", normalized)
+    selected: list[str] = []
+    word_count = 0
+    for part in sentence_parts:
+        sentence = part.strip()
+        if not sentence:
+            continue
+        sentence_words = len(sentence.split())
+        if selected and word_count + sentence_words > max_words:
+            break
+        selected.append(sentence)
+        word_count += sentence_words
+        if len(selected) >= max_sentences:
+            break
+    compact = " ".join(selected).strip() or normalized
+    words = compact.split()
+    if len(words) > max_words:
+        compact = " ".join(words[:max_words]).rstrip(" ,;:") + "…"
+    return compact
 
 
 class RAGQASystem:
@@ -27,7 +80,8 @@ class RAGQASystem:
                 "You are a document question-answering assistant.\n\n"
                 "Use only the context below. If the answer is not supported by the context, "
                 f"say exactly: {NO_INFORMATION}\n"
-                "Keep the answer concise and factual.\n\n"
+                "Return only the direct answer in one or two concise sentences, maximum 40 words. "
+                "Do not repeat the question, add headings, or paste the context.\n\n"
                 "Context:\n{context}\n\nQuestion:\n{question}\n\nAnswer:\n"
             ),
         )
@@ -74,17 +128,21 @@ class RAGQASystem:
         if not results:
             return self._response(question, NO_INFORMATION, [], started, grounded=False)
 
+        results = results[:2]
         context = "\n\n".join(doc.page_content for doc, _ in results)
         prompt = self.prompt_template.format(context=context, question=question)
         result = self.llm.invoke(prompt)
-        answer = str(getattr(result, "content", result)).strip()
+        raw_answer = str(getattr(result, "content", result)).strip()
+        answer = _compact_answer(_remove_question_echo(raw_answer, question))
+        if not answer:
+            answer = NO_INFORMATION
         sources = [
             {
                 "source": doc.metadata.get("source", "unknown"),
                 "page": doc.metadata.get("page"),
                 "chunk": doc.metadata.get("chunk"),
                 "score": round(float(score), 4),
-                "text": doc.page_content[:500],
+                "text": _compact_source(doc.page_content),
             }
             for doc, score in results
         ]
@@ -104,19 +162,67 @@ class RAGQASystem:
 class LocalChatModel:
     """Deterministic extractive answerer for local demonstrations without API keys."""
 
+    @staticmethod
+    def _question_answer_pair(context: str, question: str) -> str:
+        normalized_context = re.sub(r"\s+", " ", context).strip()
+        parts = [
+            item.strip()
+            for item in re.findall(r"[^.!?]+(?:[.!?]|$)", normalized_context)
+            if item.strip()
+        ]
+        question_tokens = set(_normalized_for_match(question).split())
+        if not question_tokens:
+            return ""
+        for index, part in enumerate(parts):
+            if "?" not in part:
+                continue
+            part_tokens = set(_normalized_for_match(part).split())
+            overlap = len(question_tokens & part_tokens) / len(question_tokens)
+            if overlap < 0.6:
+                continue
+            for next_part in parts[index + 1: index + 4]:
+                candidate = next_part.strip()
+                candidate_key = _normalized_for_match(candidate)
+                if not candidate_key or "?" in candidate:
+                    continue
+                if candidate_key.startswith(("source grounded answer retrieved", "end of sample", "result ", "page ")):
+                    continue
+                return candidate
+        return ""
+
     def invoke(self, prompt: str):
         context, question = self._parse_prompt(prompt)
         if not context or not question:
             return NO_INFORMATION
 
+        direct_answer = self._question_answer_pair(context, question)
+        if direct_answer:
+            return _compact_answer(direct_answer)
+
         from sklearn.feature_extraction.text import TfidfVectorizer
         from sklearn.metrics.pairwise import cosine_similarity
 
-        sentences = [
-            sentence.strip()
-            for sentence in re.split(r"(?<=[.!?])\s+|\n+", context)
-            if len(sentence.strip()) > 15
-        ]
+        question_key = _normalized_for_match(question)
+        sentences = []
+        normalized_context = re.sub(r"\s+", " ", context).strip()
+        for sentence in re.findall(r"[^.!?]+(?:[.!?]|$)", normalized_context):
+            candidate = sentence.strip()
+            candidate_key = _normalized_for_match(candidate)
+            if len(candidate) <= 15 or not candidate_key:
+                continue
+            if candidate_key == question_key or question_key in candidate_key:
+                continue
+            if candidate_key.startswith((
+                "source grounded answer retrieved from",
+                "end of sample",
+                "result ",
+                "page ",
+                "rag document intelligence assistant",
+                "short faq",
+                "question ",
+            )):
+                continue
+            sentences.append(candidate)
         if not sentences:
             return NO_INFORMATION
 
@@ -126,8 +232,8 @@ class LocalChatModel:
             question_vector = vectorizer.transform([question])
             scores = cosine_similarity(question_vector, sentence_vectors)[0]
             ranked = scores.argsort()[::-1]
-            selected = [sentences[index] for index in ranked[:3] if scores[index] > 0]
-            return " ".join(selected) if selected else NO_INFORMATION
+            selected = [sentences[index] for index in ranked[:2] if scores[index] > 0]
+            return _compact_answer(" ".join(selected)) if selected else NO_INFORMATION
         except ValueError:
             return NO_INFORMATION
 

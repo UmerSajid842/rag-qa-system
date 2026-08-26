@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import os
 import uuid
-from pathlib import Path
 
 import gradio as gr
 
@@ -18,6 +17,9 @@ rag = RAGQASystem(str(settings.store_dir), min_relevance_score=settings.min_rele
 store = AssistantStore(str(settings.store_dir / "assistant.sqlite3"))
 assistant = PersonalAssistant(rag, store)
 workspace = WorkspaceManager(str(settings.store_dir / "workspaces.json"))
+
+MAX_DISPLAY_SOURCES = 2
+MAX_SOURCE_EXCERPT = 180
 
 CSS = """
 :root { --brand: #10a37f; --ink: #202123; --muted: #6b7280; --panel: #f7f7f8; }
@@ -44,18 +46,21 @@ body { background: #ffffff; }
 """
 
 
-def sources_markdown(result):
-    sources = result.get("sources", [])[:2]
+def sources_markdown(result: dict) -> str:
+    sources = result.get("sources", [])[:MAX_DISPLAY_SOURCES]
     if not sources:
         return "**Sources**\n\nNo matching source passages found."
+
     lines = ["**Sources used (top 2)**"]
     for index, source in enumerate(sources, start=1):
-        excerpt = " ".join(str(source.get("text", "")).split())[:180].rstrip(" ,;:")
-        lines.append(
-            f"{index}. `{source.get('source', 'unknown')}` · page {source.get('page', '?')} · "
-            f"relevance `{source.get('score', 0):.4f}`"
-            + (f"\n   > {excerpt}…" if excerpt else "")
+        excerpt = " ".join(str(source.get("text", "")).split())[:MAX_SOURCE_EXCERPT].rstrip(" ,;:")
+        citation = (
+            f"{index}. `{source.get('source', 'unknown')}` · "
+            f"page {source.get('page', '?')} · relevance `{source.get('score', 0):.4f}`"
         )
+        if excerpt:
+            citation += f"\n   > {excerpt}…"
+        lines.append(citation)
     return "\n".join(lines)
 
 
@@ -80,9 +85,9 @@ def voice_message(audio_path, history, conversation_id):
         transcript = transcribe_audio(audio_path)
         result = assistant.query(transcript, conversation_id or None)
         history = (history or []) + [[transcript, result["answer"]]]
-        spoken_path = settings.store_dir / "voice" / f"{uuid.uuid4().hex}.wav"
         spoken_audio = None
         try:
+            spoken_path = settings.store_dir / "voice" / f"{uuid.uuid4().hex}.wav"
             spoken_audio = synthesize_speech(result["answer"], str(spoken_path))
         except VoiceUnavailable:
             pass
@@ -95,10 +100,9 @@ def voice_message(audio_path, history, conversation_id):
 
 
 def create_draft(instruction, context):
-    if not instruction.strip():
+    if not instruction or not instruction.strip():
         return "Enter a drafting instruction."
-    result = assistant.draft(instruction, context)
-    return json.dumps(result, indent=2, default=str)
+    return json.dumps(assistant.draft(instruction.strip(), context or ""), indent=2, default=str)
 
 
 def plan_action(action_type, payload, reason):
@@ -110,10 +114,10 @@ def plan_action(action_type, payload, reason):
 
 
 def decide_action(approval_id, decision):
-    if not approval_id.strip():
+    if not approval_id or not approval_id.strip():
         return "Enter an approval ID."
     try:
-        result = assistant.approve_action(approval_id) if decision == "approved" else assistant.cancel_action(approval_id)
+        result = assistant.approve_action(approval_id.strip()) if decision == "approved" else assistant.cancel_action(approval_id.strip())
         return json.dumps(result, indent=2, default=str)
     except ValueError as exc:
         return f"Approval error: {exc}"
@@ -144,7 +148,7 @@ with gr.Blocks(title="Umer Work Assistant") as demo:
         with gr.Column(scale=5, elem_id="main"):
             with gr.Row(elem_id="topbar"):
                 gr.Markdown("**Umer Work Assistant** · Personal knowledge and project copilot", elem_id="model-label")
-                gr.Markdown("Local mode · Source grounded · Approval protected", elem_id="status")
+                gr.Markdown("Local mode · Concise source-grounded answers · Approval protected", elem_id="status")
 
             chatbot = gr.Chatbot(height=620, show_label=False, elem_id="chat")
             sources = gr.Markdown("**Sources**\n\nAsk a question about your indexed work.", elem_id="sources")

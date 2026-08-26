@@ -10,13 +10,15 @@ from rag_pipeline import RAGQASystem
 
 
 rag = RAGQASystem(str(settings.store_dir), min_relevance_score=settings.min_relevance_score)
+MAX_DISPLAY_SOURCES = 2
+MAX_SOURCE_EXCERPT = 180
 
 
 def _file_path(file_item) -> str:
     return str(file_item.name if hasattr(file_item, "name") else file_item)
 
 
-def documents_status():
+def documents_status() -> str:
     documents = rag.list_documents()
     if not documents:
         return "No documents indexed."
@@ -27,8 +29,8 @@ def documents_status():
     return "\n".join(lines)
 
 
-def document_choices():
-    return [item["source"] for item in rag.list_documents()]
+def document_choices() -> list[str]:
+    return [str(item["source"]) for item in rag.list_documents()]
 
 
 def upload_and_process(files):
@@ -36,9 +38,13 @@ def upload_and_process(files):
         return "No PDF selected.", documents_status(), gr.update(choices=document_choices())
     file_list = files if isinstance(files, list) else [files]
     if len(file_list) > settings.max_files_per_request:
-        return f"Too many files. Maximum allowed: {settings.max_files_per_request}.", documents_status(), gr.update(choices=document_choices())
+        return (
+            f"Too many files. Maximum allowed: {settings.max_files_per_request}.",
+            documents_status(),
+            gr.update(choices=document_choices()),
+        )
 
-    messages = []
+    messages: list[str] = []
     for item in file_list:
         path = Path(_file_path(item))
         if path.suffix.lower() != ".pdf":
@@ -60,7 +66,11 @@ def delete_document(source_name):
         deleted = rag.delete_document(source_name)
         if not deleted:
             return "Document not found.", documents_status(), gr.update(choices=document_choices())
-        return f"Deleted {source_name}: {deleted} chunks.", documents_status(), gr.update(choices=document_choices(), value=None)
+        return (
+            f"Deleted {source_name}: {deleted} chunks.",
+            documents_status(),
+            gr.update(choices=document_choices(), value=None),
+        )
     except Exception as exc:
         return f"Delete failed: {exc}", documents_status(), gr.update(choices=document_choices())
 
@@ -70,34 +80,43 @@ def refresh_documents():
     return gr.update(choices=choices, value=choices[0] if choices else None), documents_status()
 
 
+def _source_markdown(result: dict) -> str:
+    sources = result.get("sources", [])[:MAX_DISPLAY_SOURCES]
+    if not sources:
+        return "No matching source passages found."
+
+    lines = ["### Source citations"]
+    for index, source in enumerate(sources, start=1):
+        location = str(source.get("source", "unknown"))
+        if source.get("page") is not None:
+            location += f", page {source['page']}"
+        excerpt = " ".join(str(source.get("text", "")).split())[:MAX_SOURCE_EXCERPT].rstrip(" ,;:")
+        citation = f"{index}. **{location}** · relevance `{source.get('score', 0):.4f}`"
+        if excerpt:
+            citation += f"\n   > {excerpt}…"
+        lines.append(citation)
+    return "\n".join(lines)
+
+
 def answer_question(question):
     try:
         result = rag.query(question, k=settings.default_top_k)
     except Exception as exc:
         return f"### Error\n\n{exc}"
 
-    source_lines = []
-    for index, source in enumerate(result.get("sources", [])[:2], start=1):
-        location = source.get("source", "unknown")
-        if source.get("page") is not None:
-            location += f", page {source['page']}"
-        excerpt = " ".join(str(source.get("text", "")).split())[:180].rstrip(" ,;:")
-        source_lines.append(
-            f"{index}. **{location}** — relevance `{source.get('score', 0):.4f}`"
-            + (f"\n   > {excerpt}…" if excerpt else "")
-        )
-    sources = "\n".join(source_lines) if source_lines else "No matching source passages found."
     grounding = "grounded" if result.get("grounded") else "not grounded in a matching passage"
+    answer = result.get("answer", "")
+    sources = _source_markdown(result)
     return (
-        f"### Answer ({grounding})\n\n{result['answer']}\n\n"
+        f"### Answer ({grounding})\n\n{answer}\n\n"
         f"_Latency: {result.get('latency_ms', 0)} ms · Indexed chunks: {result.get('document_count', 0)}_\n\n"
-        f"### Sources (top 2)\n\n{sources}"
+        f"{sources}"
     )
 
 
 with gr.Blocks(title="RAG Document Q&A") as demo:
     gr.Markdown("# Document Question Answering")
-    gr.Markdown("Upload PDFs, index them, and ask questions grounded in their content.")
+    gr.Markdown("Upload a PDF and ask a question. The system returns a concise answer followed by compact source citations.")
 
     with gr.Row():
         with gr.Column():

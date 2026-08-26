@@ -117,14 +117,48 @@ class PersonalAssistant:
         self.rag = rag
         self.store = store
 
-    def query(self, prompt: str, conversation_id: str | None = None, top_k: int = 4):
+    def query(
+        self,
+        prompt: str,
+        conversation_id: str | None = None,
+        top_k: int = 4,
+        source: str | None = None,
+    ):
         conversation_id = conversation_id or uuid.uuid4().hex
         self.store.message(conversation_id, "user", prompt)
-        result = self.rag.query(prompt, k=top_k)
+        result = self.rag.query(prompt, k=top_k, source=source)
         result["conversation_id"] = conversation_id
-        self.store.message(conversation_id, "assistant", result["answer"], {"sources": result.get("sources", [])})
-        self.store.log("assistant_query", {"conversation_id": conversation_id, "grounded": result.get("grounded", False)})
+        self.store.message(
+            conversation_id,
+            "assistant",
+            result["answer"],
+            {
+                "sources": result.get("sources", []),
+                "confidence": result.get("confidence", "none"),
+            },
+        )
+        self.store.log(
+            "assistant_query",
+            {
+                "conversation_id": conversation_id,
+                "grounded": result.get("grounded", False),
+                "confidence": result.get("confidence", "none"),
+            },
+        )
         return result
+
+    def record_feedback(self, conversation_id: str, rating: str, comment: str = ""):
+        if rating not in {"helpful", "not_helpful"}:
+            raise ValueError("Rating must be helpful or not_helpful.")
+        if not conversation_id or not conversation_id.strip():
+            raise ValueError("Conversation ID is required.")
+        payload = {
+            "conversation_id": conversation_id.strip(),
+            "rating": rating,
+            "comment": (comment or "").strip()[:1000],
+        }
+        self.store.log("answer_feedback", payload)
+        return {"status": "recorded", **payload}
 
     def draft(self, instruction: str, context: str = ""):
         prompt = f"Drafting request: {instruction}\nApproved context:\n{context}".strip()

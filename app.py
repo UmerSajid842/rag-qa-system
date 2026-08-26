@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -35,12 +36,13 @@ def document_choices() -> list[str]:
 
 def upload_and_process(files):
     if not files:
-        return "No PDF selected.", documents_status(), gr.update(choices=document_choices())
+        return "No PDF selected.", documents_status(), gr.update(choices=document_choices()), gr.update(choices=document_choices())
     file_list = files if isinstance(files, list) else [files]
     if len(file_list) > settings.max_files_per_request:
         return (
             f"Too many files. Maximum allowed: {settings.max_files_per_request}.",
             documents_status(),
+            gr.update(choices=document_choices()),
             gr.update(choices=document_choices()),
         )
 
@@ -56,28 +58,31 @@ def upload_and_process(files):
         except Exception as exc:
             messages.append(f"Failed {path.name}: {exc}")
     messages.append(f"Knowledge base: {rag.document_count()} chunks")
-    return "\n".join(messages), documents_status(), gr.update(choices=document_choices())
+    choices = document_choices()
+    return "\n".join(messages), documents_status(), gr.update(choices=choices), gr.update(choices=choices)
 
 
 def delete_document(source_name):
     if not source_name:
-        return "Select a document first.", documents_status(), gr.update(choices=document_choices(), value=None)
+        return "Select a document first.", documents_status(), gr.update(choices=document_choices(), value=None), gr.update(choices=document_choices())
     try:
         deleted = rag.delete_document(source_name)
         if not deleted:
-            return "Document not found.", documents_status(), gr.update(choices=document_choices())
+            return "Document not found.", documents_status(), gr.update(choices=document_choices()), gr.update(choices=document_choices())
         return (
             f"Deleted {source_name}: {deleted} chunks.",
             documents_status(),
             gr.update(choices=document_choices(), value=None),
+            gr.update(choices=document_choices()),
         )
     except Exception as exc:
-        return f"Delete failed: {exc}", documents_status(), gr.update(choices=document_choices())
+        return f"Delete failed: {exc}", documents_status(), gr.update(choices=document_choices()), gr.update(choices=document_choices())
 
 
 def refresh_documents():
     choices = document_choices()
-    return gr.update(choices=choices, value=choices[0] if choices else None), documents_status()
+    update = gr.update(choices=choices, value=choices[0] if choices else None)
+    return update, documents_status(), gr.update(choices=choices, value=None)
 
 
 def _source_markdown(result: dict) -> str:
@@ -98,9 +103,9 @@ def _source_markdown(result: dict) -> str:
     return "\n".join(lines)
 
 
-def answer_question(question):
+def answer_question(question, source_name=None):
     try:
-        result = rag.query(question, k=settings.default_top_k)
+        result = rag.query(question, k=settings.default_top_k, source=source_name or None)
     except Exception as exc:
         return f"### Error\n\n{exc}"
 
@@ -114,6 +119,16 @@ def answer_question(question):
     )
 
 
+def export_result(question, source_name=None):
+    if not question or not question.strip():
+        return "Enter a question before exporting."
+    try:
+        result = rag.query(question, k=settings.default_top_k, source=source_name or None)
+        return json.dumps(result, indent=2, default=str)
+    except Exception as exc:
+        return json.dumps({"error": str(exc)}, indent=2)
+
+
 with gr.Blocks(title="RAG Document Q&A") as demo:
     gr.Markdown("# Document Question Answering")
     gr.Markdown("Upload a PDF and ask a question. The system returns a concise answer followed by compact source citations.")
@@ -125,20 +140,24 @@ with gr.Blocks(title="RAG Document Q&A") as demo:
             upload_status = gr.Textbox(label="Indexing status", lines=5)
             document_list = gr.Markdown(documents_status())
             document_select = gr.Dropdown(label="Document to delete", choices=document_choices(), allow_custom_value=False)
+            source_filter = gr.Dropdown(label="Search within document (optional)", choices=document_choices(), allow_custom_value=False)
             delete_button = gr.Button("Delete selected document", variant="stop")
             delete_status = gr.Textbox(label="Delete status")
             refresh_button = gr.Button("Refresh documents")
 
-            upload_button.click(upload_and_process, inputs=file_input, outputs=[upload_status, document_list, document_select])
-            delete_button.click(delete_document, inputs=document_select, outputs=[delete_status, document_list, document_select])
-            refresh_button.click(refresh_documents, outputs=[document_select, document_list])
+            upload_button.click(upload_and_process, inputs=file_input, outputs=[upload_status, document_list, document_select, source_filter])
+            delete_button.click(delete_document, inputs=document_select, outputs=[delete_status, document_list, document_select, source_filter])
+            refresh_button.click(refresh_documents, outputs=[document_select, document_list, source_filter])
 
         with gr.Column():
             question_input = gr.Textbox(label="Question", placeholder="Ask something about the uploaded documents...", lines=3)
             ask_button = gr.Button("Ask question", variant="primary")
             answer_output = gr.Markdown()
-            ask_button.click(answer_question, inputs=question_input, outputs=answer_output)
-            question_input.submit(answer_question, inputs=question_input, outputs=answer_output)
+            ask_button.click(answer_question, inputs=[question_input, source_filter], outputs=answer_output)
+            question_input.submit(answer_question, inputs=[question_input, source_filter], outputs=answer_output)
+            export_button = gr.Button("Export JSON result")
+            json_output = gr.Code(language="json", label="Copyable JSON result")
+            export_button.click(export_result, inputs=[question_input, source_filter], outputs=json_output)
 
 
 if __name__ == "__main__":

@@ -124,7 +124,12 @@ class RAGQASystem:
     def delete_document(self, source: str) -> int:
         return self.vector_store.delete_source(source)
 
-    def query(self, question: str, k: int = 4) -> dict[str, Any]:
+    def query(
+        self,
+        question: str,
+        k: int = 4,
+        source: str | None = None,
+    ) -> dict[str, Any]:
         started = time.perf_counter()
         question = _normalize_whitespace(question)
         if not question:
@@ -134,7 +139,7 @@ class RAGQASystem:
 
         results = [
             (document, score)
-            for document, score in self.vector_store.search(question, k=k)
+            for document, score in self.vector_store.search(question, k=k, source=source)
             if score >= self.min_relevance_score
         ]
         if not results:
@@ -160,12 +165,27 @@ class RAGQASystem:
         ]
         return self._response(question, answer, sources, started, grounded=True)
 
+    @staticmethod
+    def _confidence(sources: list[dict[str, object]]) -> str:
+        if not sources:
+            return "none"
+        best = float(sources[0].get("score", 0) or 0)
+        second = float(sources[1].get("score", 0) or 0) if len(sources) > 1 else 0.0
+        margin = best - second
+        if best >= 0.45 and margin >= 0.08:
+            return "high"
+        if best >= 0.20 or margin >= 0.08:
+            return "medium"
+        return "low"
+
     def _response(self, question: str, answer: str, sources: list[dict[str, object]], started: float, grounded: bool) -> dict[str, Any]:
         return {
             "question": question,
             "answer": answer,
             "sources": sources,
             "grounded": grounded,
+            "confidence": self._confidence(sources) if grounded else "none",
+            "evidence_count": len(sources),
             "document_count": self.document_count(),
             "latency_ms": round((time.perf_counter() - started) * 1000, 2),
         }

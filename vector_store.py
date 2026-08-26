@@ -69,7 +69,12 @@ class PersistentHybridVectorStore:
             self._persist()
         return len(incoming)
 
-    def similarity_search_with_score(self, query: str, k: int = 4) -> list[tuple[Document, float]]:
+    def similarity_search_with_score(
+        self,
+        query: str,
+        k: int = 4,
+        source: str | None = None,
+    ) -> list[tuple[Document, float]]:
         with self._lock:
             if not self.documents or self._vectors is None or not query.strip():
                 return []
@@ -79,10 +84,15 @@ class PersistentHybridVectorStore:
             scores = cosine_similarity(query_vector, self._vectors)[0]
             ranked = scores.argsort()[::-1]
             results: list[tuple[Document, float]] = []
-            for index in ranked[:k]:
+            for index in ranked:
+                document = self.documents[index]
+                if source and document.metadata.get("source") != source:
+                    continue
                 score = float(scores[index])
                 if score > 0:
-                    results.append((self.documents[index], score))
+                    results.append((document, score))
+                if len(results) >= k:
+                    break
             return results
 
     def count(self) -> int:
@@ -199,9 +209,20 @@ class RAGVectorStore:
         )
         return len(chunks)
 
-    def search(self, query: str, k: int = 4) -> list[tuple[Document, float]]:
+    def search(
+        self,
+        query: str,
+        k: int = 4,
+        source: str | None = None,
+    ) -> list[tuple[Document, float]]:
         if self._local_store is not None:
-            return self._local_store.similarity_search_with_score(query, k)
+            return self._local_store.similarity_search_with_score(query, k, source=source)
+        if source:
+            return self.vectorstore.similarity_search_with_relevance_scores(
+                query,
+                k=k,
+                filter={"source": source},
+            )
         return self.vectorstore.similarity_search_with_relevance_scores(query, k=k)
 
     def document_count(self) -> int:

@@ -34,12 +34,14 @@ app.add_middleware(
 class QueryRequest(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
     top_k: int = Field(default=settings.default_top_k, ge=1, le=settings.max_top_k)
+    source: str | None = Field(default=None, max_length=255)
 
 
 class AssistantQueryRequest(BaseModel):
     prompt: str = Field(min_length=1, max_length=4000)
     conversation_id: str | None = None
     top_k: int = Field(default=settings.default_top_k, ge=1, le=settings.max_top_k)
+    source: str | None = Field(default=None, max_length=255)
 
 
 class DraftRequest(BaseModel):
@@ -60,6 +62,12 @@ class WorkspaceRequest(BaseModel):
 
 class SpeechRequest(BaseModel):
     text: str = Field(min_length=1, max_length=10000)
+
+
+class FeedbackRequest(BaseModel):
+    conversation_id: str = Field(min_length=1, max_length=100)
+    rating: str = Field(pattern="^(helpful|not_helpful)$")
+    comment: str = Field(default="", max_length=1000)
 
 
 @app.get("/")
@@ -131,7 +139,7 @@ def delete_document(source_name: str):
 @app.post("/query")
 def query_rag(request: QueryRequest):
     try:
-        return rag.query(request.question, k=request.top_k)
+        return rag.query(request.question, k=request.top_k, source=request.source)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
@@ -141,7 +149,15 @@ def query_rag(request: QueryRequest):
 @app.post("/assistant/query")
 def assistant_query(request: AssistantQueryRequest):
     try:
-        return assistant.query(request.prompt, request.conversation_id, request.top_k)
+        return assistant.query(request.prompt, request.conversation_id, request.top_k, request.source)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/assistant/feedback")
+def assistant_feedback(request: FeedbackRequest):
+    try:
+        return assistant.record_feedback(request.conversation_id, request.rating, request.comment)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
